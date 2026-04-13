@@ -2,6 +2,7 @@ import streamlit as st
 from initial_data import initial_sla, provider_constraints
 from agent import SLANegotiationAgent
 from models import SLA
+from evaluation import NegotiationEvaluation
 
 # Page configuration
 st.set_page_config(page_title="SLA Negotiation Agent", page_icon="🤝", layout="wide")
@@ -82,3 +83,23 @@ if prompt := st.chat_input("Negotiate with the provider..."):
             
             # Rerun to update sidebar metrics
             st.rerun()
+
+st.markdown("---")
+st.header("📝 Evaluation & Completion")
+st.write("When the negotiation is concluded, please rate your satisfaction to generate the evaluation report.")
+
+client_satisfaction = st.slider("Client Satisfaction Score", min_value=1, max_value=10, value=8)
+if st.button("Generate Evaluation Report"):
+    eval_module = NegotiationEvaluation(
+        initial_sla=initial_sla,
+        final_sla=st.session_state.current_sla,
+        constraints=provider_constraints,
+        messages=st.session_state.messages,
+        client_satisfaction=client_satisfaction
+    )
+    report_json = eval_module.generate_report()
+    st.session_state.evaluation_report = report_json
+
+if "evaluation_report" in st.session_state:
+    st.success("✅ Evaluation Complete!")
+    st.json(st.session_state.evaluation_report)

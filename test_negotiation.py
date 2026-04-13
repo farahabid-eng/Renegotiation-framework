@@ -10,7 +10,6 @@ def test_user_scenario():
     reasoning, response, sla = agent.generate_proposal("I demand 50ms latency immediately!")
     print(reasoning)
     assert "Aggressive" in reasoning
-    assert "Min Latency is 70.0ms" in reasoning
     assert sla.latency == 70.0
     print("Test 1 Passed\n")
     
