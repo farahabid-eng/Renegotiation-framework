@@ -14,9 +14,17 @@ st.markdown("---")
 if "agent" not in st.session_state:
     st.session_state.agent = SLANegotiationAgent(initial_sla, provider_constraints)
 if "messages" not in st.session_state:
-    st.session_state.messages = []
+    st.session_state.messages = [
+        {
+            "role": "assistant", 
+            "content": "Hello! I am your SLA Negotiation Agent. I noticed there is a service violation. Could you please specify your SLA preferences or constraints so we can negotiate a new agreement?",
+            "reasoning": None
+        }
+    ]
 if "current_sla" not in st.session_state:
     st.session_state.current_sla = initial_sla
+if "negotiation_agreed" not in st.session_state:
+    st.session_state.negotiation_agreed = False
 
 # Sidebar for Metrics
 with st.sidebar:
@@ -50,56 +58,94 @@ with st.sidebar:
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
-        if "reasoning" in message:
+        if message.get("reasoning"):
             with st.expander("Show Internal Reasoning"):
                 st.code(message["reasoning"])
 
 # Chat Input
-if prompt := st.chat_input("Negotiate with the provider..."):
-    # Add user message to state
-    st.session_state.messages.append({"role": "user", "content": prompt})
-    with st.chat_message("user"):
-        st.markdown(prompt)
+if not st.session_state.negotiation_agreed:
+    if prompt := st.chat_input("Negotiate with the provider..."):
+        # Add user message to state
+        st.session_state.messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.markdown(prompt)
 
-    # Generate response
-    with st.chat_message("assistant"):
-        with st.spinner("Agent is reasoning..."):
-            # Update agent state
-            st.session_state.agent.current_sla = st.session_state.current_sla
+        # Generate response
+        with st.chat_message("assistant"):
+            with st.spinner("Agent is reasoning..."):
+                # Update agent state
+                st.session_state.agent.current_sla = st.session_state.current_sla
+                
+                reasoning, response, new_sla = st.session_state.agent.generate_proposal(prompt)
+                
+                st.markdown(response)
+                with st.expander("Show Internal Reasoning"):
+                    st.code(reasoning)
+                
+                # Update history and state
+                st.session_state.messages.append({
+                    "role": "assistant", 
+                    "content": response, 
+                    "reasoning": reasoning
+                })
+                st.session_state.current_sla = new_sla
             
-            reasoning, response, new_sla = st.session_state.agent.generate_proposal(prompt)
-            
-            st.markdown(response)
-            with st.expander("Show Internal Reasoning"):
-                st.code(reasoning)
-            
-            # Update history and state
-            st.session_state.messages.append({
-                "role": "assistant", 
-                "content": response, 
-                "reasoning": reasoning
-            })
-            st.session_state.current_sla = new_sla
-            
-            # Rerun to update sidebar metrics
+# Negotiation agreement logic
+if len(st.session_state.messages) > 1 and not st.session_state.negotiation_agreed:
+    st.markdown("---")
+    col1, col2 = st.columns([1, 4])
+    with col1:
+        if st.button("✅ I Agree & Accept Custom SLA", type="primary"):
+            st.session_state.negotiation_agreed = True
+            st.session_state.messages.append({"role": "user", "content": "I agree to these terms."})
+            st.session_state.messages.append({"role": "assistant", "content": "Excellent! I'm glad we could reach an agreement. Before we conclude, could you please rate your satisfaction with this negotiation using the slider below?"})
             st.rerun()
 
-st.markdown("---")
-st.header("📝 Evaluation & Completion")
-st.write("When the negotiation is concluded, please rate your satisfaction to generate the evaluation report.")
+if st.session_state.negotiation_agreed:
+    st.markdown("---")
+    st.subheader("📝 Rate Your Satisfaction")
+    
+    client_satisfaction = st.slider("Please rate your experience (1 = Very Dissatisfied, 10 = Very Satisfied)", min_value=1, max_value=10, value=8)
+    if st.button("Submit Rating & Generate Evaluation Report"):
+        eval_module = NegotiationEvaluation(
+            initial_sla=initial_sla,
+            final_sla=st.session_state.current_sla,
+            constraints=provider_constraints,
+            messages=st.session_state.messages,
+            client_satisfaction=client_satisfaction
+        )
+        report_json = eval_module.generate_report()
+        st.session_state.evaluation_report = report_json
 
-client_satisfaction = st.slider("Client Satisfaction Score", min_value=1, max_value=10, value=8)
-if st.button("Generate Evaluation Report"):
-    eval_module = NegotiationEvaluation(
-        initial_sla=initial_sla,
-        final_sla=st.session_state.current_sla,
-        constraints=provider_constraints,
-        messages=st.session_state.messages,
-        client_satisfaction=client_satisfaction
-    )
-    report_json = eval_module.generate_report()
-    st.session_state.evaluation_report = report_json
-
-if "evaluation_report" in st.session_state:
-    st.success("✅ Evaluation Complete!")
-    st.json(st.session_state.evaluation_report)
+    if "evaluation_report" in st.session_state:
+        st.success("✅ Evaluation Complete!")
+        
+        rep = st.session_state.evaluation_report
+        
+        st.subheader("📊 Final Evaluation Report")
+        
+        # Format general metrics as a table
+        general_data = {
+            "Metric": ["Convergence Time (Rounds)", "Constraints Satisfied", "Client Satisfaction Score", "Explanation Quality (Justified)"],
+            "Value": [
+                rep["convergence_time_iterations"],
+                "Yes" if rep["constraint_satisfaction"] else "No",
+                f"{rep['client_satisfaction_score']} / 10",
+                "Yes" if rep["explanation_quality"] else "No"
+            ]
+        }
+        st.table(general_data)
+        
+        st.subheader("📈 SLA Improvements")
+        sla_imp = rep["sla_improvement"]
+        improvement_data = {
+            "SLO Metric": ["Latency Reduction", "Throughput Increase", "Availability Increase", "Security Level Increase", "Failure Rate Reduction"],
+            "Improvement": [
+                f"{sla_imp['latency_reduction_ms']} ms",
+                f"{sla_imp['throughput_increase_req_s']} req/s",
+                f"{sla_imp['availability_increase_pct']} %",
+                f"+ {sla_imp['security_level_increase']} Levels",
+                f"{sla_imp['failure_rate_reduction_pct']} %"
+            ]
+        }
+        st.table(improvement_data)
