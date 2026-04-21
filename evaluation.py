@@ -47,35 +47,61 @@ class NegotiationEvaluation:
 
         return True
 
-    def compute_sla_improvement(self) -> Dict[str, float]:
+    def compute_sla_adjustments(self) -> Dict[str, float]:
         """
-        Computes SLA improvement by comparing initial violated SLA with the final agreed SLA.
-        Returns detailed per-SLO improvements. Positive means improvement.
+        Computes SLA adjustments by comparing initial violated SLA with the final agreed SLA.
+        Returns detailed per-SLO adjustments (final minus initial).
         """
         return {
-            "latency_reduction_ms": round(self.initial_sla.latency - self.final_sla.latency, 2),
-            "throughput_increase_req_s": round(self.final_sla.throughput - self.initial_sla.throughput, 2),
-            "availability_increase_pct": round(self.final_sla.availability - self.initial_sla.availability, 4),
-            "security_level_increase": self.final_sla.security_level - self.initial_sla.security_level,
-            "failure_rate_reduction_pct": round(self.initial_sla.failure_rate - self.final_sla.failure_rate, 4),
+            "latency_adjustment_ms": round(self.final_sla.latency - self.initial_sla.latency, 2),
+            "throughput_adjustment_req_s": round(self.final_sla.throughput - self.initial_sla.throughput, 2),
+            "availability_adjustment_pct": round(self.final_sla.availability - self.initial_sla.availability, 4),
+            "security_level_adjustment": self.final_sla.security_level - self.initial_sla.security_level,
+            "failure_rate_adjustment_pct": round(self.final_sla.failure_rate - self.initial_sla.failure_rate, 4),
         }
 
-    def evaluate_explanation_quality(self) -> bool:
+    def evaluate_explanation_quality(self) -> int:
         """
-        Evaluates explanation quality by checking if the chatbot provides justifications in its responses.
-        Uses a simple heuristic based on the presence of explanation keywords.
+        Evaluates explanation quality out of 10 across 3 dimensions: Syntactic, Structural, and Semantic.
         """
-        explanation_keywords = ["because", "due to", "since", "therefore", "as a result", "reason", "so that"]
         assistant_messages = [m.get("content", "").lower() for m in self.messages if m.get("role") == "assistant"]
         
-        # If there are no assistant messages, it defaults to False
         if not assistant_messages:
-            return False
+            return 0
             
-        return any(
-            any(keyword in msg for keyword in explanation_keywords) 
-            for msg in assistant_messages
-        )
+        score = 0
+        combined_text = " ".join(assistant_messages)
+        word_count = len(combined_text.split())
+        
+        # 1. Syntactic (Syntaxique) - up to 3 points
+        # Evaluates logical flow and conjunctions used for reasoning.
+        syntactic_keywords = ["because", "due to", "since", "therefore", "as a result", "so that", "thus"]
+        if sum(1 for kw in syntactic_keywords if kw in combined_text) >= 2:
+            score += 3
+        elif any(kw in combined_text for kw in syntactic_keywords):
+            score += 2
+            
+        # 2. Structural (Structurelle) - up to 3 points
+        # Evaluates format such as bullet points and adequate explanation length.
+        if "\n-" in combined_text or "\n*" in combined_text or word_count > 60:
+            score += 3
+        elif word_count > 30:
+            score += 2
+        else:
+            score += 1
+            
+        # 3. Semantic (Sémantique) - up to 4 points
+        # Evaluates presence of problem-domain context and negotiation metrics.
+        semantic_keywords = ["latency", "throughput", "cost", "security", "availability", "temporary", "compensation", "resolution"]
+        mentioned_semantics = [kw for kw in semantic_keywords if kw in combined_text]
+        if len(mentioned_semantics) >= 4:
+            score += 4
+        elif len(mentioned_semantics) >= 2:
+            score += 2
+        else:
+            score += 1
+            
+        return min(10, score)
 
     def generate_report(self) -> Dict[str, Any]:
         """
@@ -84,7 +110,7 @@ class NegotiationEvaluation:
         return {
             "convergence_time_iterations": self.compute_convergence_time(),
             "constraint_satisfaction": self.evaluate_constraint_satisfaction(),
-            "sla_improvement": self.compute_sla_improvement(),
+            "sla_adjustments": self.compute_sla_adjustments(),
             "client_satisfaction_score": self.client_satisfaction,
             "explanation_quality": self.evaluate_explanation_quality()
         }

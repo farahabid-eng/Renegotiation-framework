@@ -8,11 +8,16 @@ class SLA:
     security_level: int  # 1-5 scale
     failure_rate: float  # percentage
     cost: float  # USD/month
+    is_temporary: bool = False
+    compensation: float = 0.0
 
     def __str__(self):
-        return (f"Latency: {self.latency}ms, Availability: {self.availability}%, "
+        base = (f"Latency: {self.latency}ms, Availability: {self.availability}%, "
                 f"Throughput: {self.throughput} req/s, Security: Level {self.security_level}, "
                 f"Reliability (Failure Rate): {self.failure_rate}%, Cost: ${self.cost}")
+        if self.is_temporary or self.compensation > 0:
+            base += f", Temporary: {self.is_temporary}, Compensation: ${self.compensation}"
+        return base
 
 @dataclass(frozen=True)
 class ProviderConstraints:
@@ -22,15 +27,8 @@ class ProviderConstraints:
     max_availability: float
     max_total_cost: float
     
-    # Logic constraint: any QoS improvement must result in a cost increase.
+    # Logic constraint: during violation renegotiation, cost MUST NOT increase
     def check_qos_improvement(self, old_sla: SLA, new_sla: SLA) -> bool:
-        # Check if any QoS metric improved
-        improved = (new_sla.latency < old_sla.latency or 
-                    new_sla.throughput > old_sla.throughput or 
-                    new_sla.availability > old_sla.availability or
-                    new_sla.security_level > old_sla.security_level or
-                    new_sla.failure_rate < old_sla.failure_rate)
-        
-        if improved and new_sla.cost <= old_sla.cost:
+        if new_sla.cost > old_sla.cost:
             return False
         return True

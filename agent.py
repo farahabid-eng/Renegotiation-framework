@@ -12,6 +12,7 @@ except ImportError:
 from dotenv import load_dotenv
 from typing import Tuple, Optional
 from models import SLA, ProviderConstraints
+from decision_module import RenegotiationInitiator
 
 load_dotenv()
 
@@ -37,7 +38,18 @@ class SLANegotiationAgent:
 
     def generate_proposal(self, client_message: str) -> Tuple[str, str, SLA]:
         """Uses Mistral (primary) or Gemini to generate a strategy-aligned SLA proposal."""
-        prompt = self._build_prompt(client_message)
+        # Parameters for current violation scenario
+        target_latency = 100.0
+        current_latency = 200.0
+        resolution_hours = 60.0
+        
+        # Compute Severity and Trigger first
+        initiator_module = RenegotiationInitiator()
+        # Assuming normalized_repair_time is normalized by expected maximum (e.g. 100 hours) for formula bounds [0, 1]
+        normalized_time = min(resolution_hours / 100.0, 1.0)
+        decision = initiator_module.determine_initiator(target=target_latency, actual=current_latency, normalized_repair_time=normalized_time)
+        
+        prompt = self._build_prompt(client_message, target_latency, current_latency, resolution_hours, decision)
         
         # Prioritize Mistral as requested
         if self.mistral_client:
@@ -67,51 +79,130 @@ class SLANegotiationAgent:
         except Exception as e:
             return f"Gemini Fallback Error: {str(e)}", "Fallback brain also failed.", self.current_sla
 
-    def _build_prompt(self, client_message: str) -> str:
-        return f"""
-You are an intelligent SLA negotiation agent representing a cloud service provider.
-Main Objective: Maximize client satisfaction while strictly enforcing provider constraints.
+    def _build_prompt(self, client_message: str, target_latency: float = 100.0, current_latency: float = 180.0, resolution_hours: float = 50.0, decision: dict = None) -> str:
+        initiator_info = ""
+        if decision:
+            initiator_info = (f"\nRENEGOTIATION INITIATION MODULE DECISION:\n"
+                              f"Violation Severity: {decision['violation_severity']:.2f}\n"
+                              f"Trigger Score: {decision['trigger_score']:.2f} (Threshold: {decision['threshold']})\n"
+                              f"Initiator: {decision['initiator']}\n")
+
+        return f"""You are an intelligent SLA renegotiation agent representing a cloud service provider.
+
+MAIN OBJECTIVE:
+Maintain high client satisfaction while strictly enforcing provider constraints and ensuring realistic SLA renegotiation under violation conditions.
+
+OBJECTIVES:
+
+Minimize SLA violation
+Minimize cost increase
+Maximize client satisfaction
+Maintain system stability
 
 CURRENT STATE:
 Current SLA: {self.current_sla}
-Status: LATENCY VIOLATION (140ms vs 100ms objective).
+Status: LATENCY VIOLATION ({current_latency}ms vs {target_latency}ms objective)
+Resolution Time: {resolution_hours} hours{initiator_info}
+
+IMPORTANT CONTEXT:
+
+This is a RENEGOTIATION scenario due to an active SLA violation.
+The renegotiated SLA is TEMPORARY and valid only during anomaly mitigation.
+The client CANNOT request better QoS than the initial SLA during violation.
+Any requested QoS must be within:
+[Initial SLO value, Current degraded value]
 
 PROVIDER CONSTRAINTS:
-- Minimum Latency: 70ms
-- Maximum Throughput: 1500 req/s
-- Security Level: Minimum 3 (Scale 1-5), CANNOT decrease.
-- Maximum Availability: 99.99%
-- Maximum Total Cost: $1300
-- Mandatory Rule: ANY improvement in QoS (lower latency, higher throughput, better security) MUST imply an increase in cost.
 
-NEGOTIATION STRATEGIES:
-- If behavior is Aggressive -> use Nash equilibrium strategy.
-- If behavior is Cooperative -> use Pareto efficiency strategy.
-- If behavior is Balanced -> use Nash bargaining strategy.
-- If behavior is Uncertain -> use Heuristic negotiation strategy.
+Minimum Latency: 100ms
+Maximum Throughput: 1500 req/s
+Security Level: Minimum 3 (Scale 1–5), CANNOT decrease
+Maximum Availability: 99.99%
+Maximum Total Cost: $1300
 
-CLIENT INPUT: "{client_message}"
+MANDATORY RULE:
+
+Cost MUST NOT be increased during this renegotiation, because the client is already suffering from degraded latency.
+
+RENNEGOTIATION RULES:
+
+Renegotiated SLA must remain WORSE or EQUAL to initial SLA during violation.
+SLA is TEMPORARY until system recovery.
+
+REPAIR TIME POLICY (STRICTLY ENFORCED):
+
+If resolution time < 24h → 0 compensation. NO EXCEPTIONS. Do not offer goodwill gestures. Just apologize.
+If resolution time between 24h and 48h → SMALL commercial gesture
+If resolution time > 48h →
+→ Compensation is MANDATORY
+→ Provider MUST initiate renegotiation proactively
+
+SLA PENALTY MODEL:
+
+Compensation is proportional to violation severity
+Example mapping:
+10% degradation → 5% refund
+30% degradation → 20% refund
+The agent should estimate and apply appropriate compensation automatically ONLY IF permitted by the Repair Time Policy.
+
+NEGOTIATION STRATEGIES (STRICT MAPPING):
+
+If Client Behavior is Aggressive → YOU MUST USE Nash equilibrium
+If Client Behavior is Cooperative → YOU MUST USE Pareto efficiency
+If Client Behavior is Balanced → YOU MUST USE Nash bargaining
+If Client Behavior is Uncertain → YOU MUST USE Heuristic negotiation
+
+CLIENT INPUT:
+"{client_message}"
 
 TASKS:
-1. Analyze behavior and select strategy.
-2. Generate a new SLA offer that respects ALL constraints.
-3. If they demand something impossible, politely reject and offer the closest valid alternative.
-4. IMPORTANT: Resolving the latency violation (moving from 140ms back towards 100ms or lower) is a priority, but REQUIRES a cost increase.
+
+Analyze client behavior and classify it.
+Select the appropriate negotiation strategy.
+Validate client request:
+Reject if outside allowed renegotiation bounds.
+Generate a TEMPORARY SLA that:
+Respects ALL provider constraints
+Respects renegotiation rules
+If request is impossible:
+Politely reject
+Propose closest feasible alternative
+Consider compensation based on:
+Violation severity
+Repair time
+Prioritize reducing latency deviation (140ms → closer to 100ms),
+without increasing the cost.
 
 OUTPUT FORMAT (MANDATORY):
+
 REASONING: [Internal thoughts]
-BEHAVIOR: [Aggressive/Cooperative/Balanced/Uncertain]
-STRATEGY: [Nash/Pareto/Nash Bargaining/Heuristic]
-NEW_SLA: {{"latency": float, "throughput": float, "availability": float, "security_level": int, "failure_rate": float, "cost": float}}
-MESSAGE: [Response to client]
+
+BEHAVIOR: [Aggressive / Cooperative / Balanced / Uncertain]
+
+STRATEGY: [Nash / Pareto / Nash Bargaining / Heuristic]
+
+NEW_SLA:
+{{
+"latency": float,
+"throughput": float,
+"availability": float,
+"security_level": int,
+"failure_rate": float,
+"cost": float,
+"is_temporary": true,
+"compensation": float
+}}
+
+MESSAGE:
+[Clear response explaining the temporary SLA, justification, repair expectations, and any compensation]
 """
 
     def _parse_llm_response(self, text: str) -> Tuple[str, str, SLA]:
         try:
             # Extract sections using regex with better resilience
             reasoning_match = re.search(r"REASONING:\s*(.*?)(?=\n[A-Z_]+:|$)", text, re.S)
-            behavior_match = re.search(r"BEHAVIOR:\s*(.*?)(?=\n[A-Z_]+:|$)", text)
-            strategy_match = re.search(r"STRATEGY:\s*(.*?)(?=\n[A-Z_]+:|$)", text)
+            behavior_match = re.search(r"BEHAVIOR:\s*([^\n]+)", text)
+            strategy_match = re.search(r"STRATEGY:\s*([^\n]+)", text)
             
             # More robust JSON extraction (handles comments and potential whitespace)
             sla_match = re.search(r"NEW_SLA:\s*(\{.*?\})", text, re.S)
@@ -119,8 +210,8 @@ MESSAGE: [Response to client]
             message_match = re.search(r"MESSAGE:\s*(.*?)$", text, re.S)
             
             reasoning = reasoning_match.group(1).strip() if reasoning_match else "No reasoning provided."
-            behavior = behavior_match.group(1).strip() if behavior_match else "Uncertain"
-            strategy = strategy_match.group(1).strip() if strategy_match else "Heuristic"
+            behavior = behavior_match.group(1).strip(" []") if behavior_match else "Uncertain"
+            strategy = strategy_match.group(1).strip(" []") if strategy_match else "Heuristic"
             message = message_match.group(1).strip() if message_match else "I have reviewed your request."
 
             # Clean JSON string (remove potential python comments #)
@@ -132,10 +223,13 @@ MESSAGE: [Response to client]
             except json.JSONDecodeError:
                 # Fallback: very basic manual parse if JSON is slightly malformed
                 sla_data = {}
-                for key in ["latency", "throughput", "availability", "security_level", "failure_rate", "cost"]:
+                for key in ["latency", "throughput", "availability", "security_level", "failure_rate", "cost", "compensation"]:
                     val_match = re.search(rf'"{key}"\s*:\s*([\d\.]+)', sla_json_str)
                     if val_match:
                         sla_data[key] = float(val_match.group(1))
+                val_match = re.search(r'"is_temporary"\s*:\s*(true|false|True|False)', sla_json_str)
+                if val_match:
+                    sla_data["is_temporary"] = val_match.group(1).lower() == "true"
 
             brain_name = "Mistral" if self.mistral_key else "Gemini"
             full_reasoning = f"Brain: {brain_name}\nBehavior: {behavior}\nStrategy: {strategy}\nDetails: {reasoning}"
@@ -147,7 +241,9 @@ MESSAGE: [Response to client]
                 "availability": self.session_current_sla.availability if hasattr(self, 'session_current_sla') else self.current_sla.availability,
                 "security_level": self.current_sla.security_level,
                 "failure_rate": self.current_sla.failure_rate,
-                "cost": self.current_sla.cost
+                "cost": self.current_sla.cost,
+                "is_temporary": getattr(self.current_sla, "is_temporary", False),
+                "compensation": getattr(self.current_sla, "compensation", 0.0)
             }
             
             final_data = {k: sla_data.get(k, defaults[k]) for k in defaults}

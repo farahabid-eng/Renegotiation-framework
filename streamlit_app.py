@@ -3,6 +3,7 @@ from initial_data import initial_sla, provider_constraints
 from agent import SLANegotiationAgent
 from models import SLA
 from evaluation import NegotiationEvaluation
+from decision_module import RenegotiationInitiator
 
 # Page configuration
 st.set_page_config(page_title="SLA Negotiation Agent", page_icon="🤝", layout="wide")
@@ -13,16 +14,35 @@ st.markdown("---")
 # Initialize Session State
 if "agent" not in st.session_state:
     st.session_state.agent = SLANegotiationAgent(initial_sla, provider_constraints)
-if "messages" not in st.session_state:
-    st.session_state.messages = [
-        {
-            "role": "assistant", 
-            "content": "Hello! I am your SLA Negotiation Agent. I noticed there is a service violation. Could you please specify your SLA preferences or constraints so we can negotiate a new agreement?",
-            "reasoning": None
-        }
-    ]
 if "current_sla" not in st.session_state:
     st.session_state.current_sla = initial_sla
+
+if "messages" not in st.session_state:
+    initiator_module = RenegotiationInitiator()
+    target_latency = 100.0
+    current_latency = st.session_state.current_sla.latency
+    resolution_hours = 60.0
+    normalized_time = min(resolution_hours / 100.0, 1.0)
+    decision = initiator_module.determine_initiator(target_latency, current_latency, normalized_time)
+    
+    if decision["initiator"] == "Provider":
+        init_msg = f"Hello! I am your SLA Negotiation Agent. I am proactively initiating this renegotiation due to a service violation (Trigger Score: {decision['trigger_score']:.2f}). Could you please specify your SLA preferences?"
+        st.session_state.messages = [
+            {
+                "role": "assistant", 
+                "content": init_msg,
+                "reasoning": f"Computed Trigger Score is {decision['trigger_score']:.2f} \nInitiator determined as: {decision['initiator']}"
+            }
+        ]
+    else:
+        v, t, score = decision['violation_severity'], decision['normalized_repair_time'], decision['trigger_score']
+        st.session_state.messages = [
+            {
+                "role": "assistant", 
+                "content": None,
+                "reasoning": f"Violation Severity (V) = {v:.2f}\nNormalized Repair Time (T) = {t:.2f}\nTrigger Score (0.6*V + 0.4*T) = {score:.2f}\n\nSince Trigger Score {score:.2f} >= {decision['threshold']}, the CUSTOMER must initiate the conversation.\nAwaiting client input..."
+            }
+        ]
 if "negotiation_agreed" not in st.session_state:
     st.session_state.negotiation_agreed = False
 
@@ -34,7 +54,7 @@ with st.sidebar:
     latency_violation = st.session_state.current_sla.latency > 100.0
     
     if latency_violation:
-        st.error(f"⚠️ SLO VIOLATION: Latency is {st.session_state.current_sla.latency}ms")
+        st.error(f"⚠️ SLO VIOLATION: Latency is {st.session_state.current_sla.latency}ms\n\n**Resolution Time**: 60h")
     else:
         st.success("✅ SLA Compliant")
 
@@ -53,9 +73,23 @@ with st.sidebar:
     - **Max Cost**: ${provider_constraints.max_total_cost}
     - **Min Security**: Level {provider_constraints.min_security_level}
     """)
+    
+    st.markdown("---")
+    st.subheader("⏱️ Repair Time Policy")
+    st.warning("""
+    - If resolution time **< 24h** → NO compensation
+    - If resolution time **between 24h & 48h** → SMALL commercial gesture
+    - If resolution time **> 48h** → Compensation is MANDATORY
+    """)
 
 # Main Chat Interface
 for message in st.session_state.messages:
+    if message["content"] is None:
+        if message.get("reasoning"):
+            with st.expander("🤖 System: Trigger Score Calculation (Awaiting Customer)"):
+                st.code(message["reasoning"])
+        continue
+
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
         if message.get("reasoning"):
@@ -126,26 +160,26 @@ if st.session_state.negotiation_agreed:
         
         # Format general metrics as a table
         general_data = {
-            "Metric": ["Convergence Time (Rounds)", "Constraints Satisfied", "Client Satisfaction Score", "Explanation Quality (Justified)"],
+            "Metric": ["Convergence Time (Rounds)", "Constraints Satisfied", "Client Satisfaction Score", "Explanation Quality Score"],
             "Value": [
                 rep["convergence_time_iterations"],
                 "Yes" if rep["constraint_satisfaction"] else "No",
                 f"{rep['client_satisfaction_score']} / 10",
-                "Yes" if rep["explanation_quality"] else "No"
+                f"{rep['explanation_quality']} / 10"
             ]
         }
         st.table(general_data)
         
-        st.subheader("📈 SLA Improvements")
-        sla_imp = rep["sla_improvement"]
-        improvement_data = {
-            "SLO Metric": ["Latency Reduction", "Throughput Increase", "Availability Increase", "Security Level Increase", "Failure Rate Reduction"],
-            "Improvement": [
-                f"{sla_imp['latency_reduction_ms']} ms",
-                f"{sla_imp['throughput_increase_req_s']} req/s",
-                f"{sla_imp['availability_increase_pct']} %",
-                f"+ {sla_imp['security_level_increase']} Levels",
-                f"{sla_imp['failure_rate_reduction_pct']} %"
+        st.subheader("📋 SLA Adjustments")
+        sla_adj = rep["sla_adjustments"]
+        adjustment_data = {
+            "SLO Metric": ["Latency", "Throughput", "Availability", "Security Level", "Failure Rate"],
+            "Adjustment": [
+                f"{sla_adj['latency_adjustment_ms']:+.1f} ms",
+                f"{sla_adj['throughput_adjustment_req_s']:+.1f} req/s",
+                f"{sla_adj['availability_adjustment_pct']:+.4f} %",
+                f"{sla_adj['security_level_adjustment']:+d} Levels",
+                f"{sla_adj['failure_rate_adjustment_pct']:+.4f} %"
             ]
         }
-        st.table(improvement_data)
+        st.table(adjustment_data)
